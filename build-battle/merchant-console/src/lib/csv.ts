@@ -5,9 +5,8 @@ import { formatMoney } from "./money"
 /**
  * CSV export for the payments table.
  *
- * The column set is fixed. Ops has asked for control over it — that is
- * NWP-101 — but today everyone gets every column, including the card
- * last four, whether or not the file is going to a merchant.
+ * Ops picks the columns and the scope (NWP-101). The card last four is off
+ * unless asked for, so a default export is safe to send to a merchant.
  */
 
 export const EXPORT_COLUMNS = [
@@ -24,6 +23,41 @@ export const EXPORT_COLUMNS = [
 ] as const
 
 export type ExportColumn = (typeof EXPORT_COLUMNS)[number]
+
+/** What an export contains when the caller does not choose: no card data. */
+export const DEFAULT_EXPORT_COLUMNS: readonly ExportColumn[] =
+  EXPORT_COLUMNS.filter((column) => column !== "last4")
+
+export const EXPORT_SCOPES = ["filtered", "all"] as const
+export type ExportScope = (typeof EXPORT_SCOPES)[number]
+
+export type ParsedColumns =
+  | { ok: true; columns: readonly ExportColumn[] }
+  | { ok: false; error: string }
+
+/**
+ * Validates a client-supplied column list (comma separated) against the
+ * allowlist. Order is kept as requested. A missing value means the defaults;
+ * an empty, unknown, or repeated column is rejected.
+ */
+export function parseExportColumns(raw: string | null): ParsedColumns {
+  if (raw === null) return { ok: true, columns: DEFAULT_EXPORT_COLUMNS }
+  if (raw.trim() === "") {
+    return { ok: false, error: "Choose at least one column to export." }
+  }
+  const requested = raw.split(",").map((name) => name.trim())
+  const seen = new Set<string>()
+  for (const name of requested) {
+    if (!(EXPORT_COLUMNS as readonly string[]).includes(name)) {
+      return { ok: false, error: "One or more requested columns are not available." }
+    }
+    if (seen.has(name)) {
+      return { ok: false, error: "Each column can only be listed once." }
+    }
+    seen.add(name)
+  }
+  return { ok: true, columns: requested as ExportColumn[] }
+}
 
 function escapeCell(value: string): string {
   if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`
@@ -66,6 +100,25 @@ export function toCsv(
   return [header, ...rows].join("\n")
 }
 
-export function exportFilename(date = new Date()): string {
-  return `payments-${date.toISOString().slice(0, 10)}.csv`
+const FILENAME_PART = /^[a-z_]+$/
+
+/**
+ * `payments-<label>-<date>.csv`. With a scope, the label is "all", the status
+ * filter when one is active ("disputed"), or "filtered" for any other
+ * narrowing. Without one it is the plain `payments-<date>.csv`. Only
+ * allowlisted words reach the filename.
+ */
+export function exportFilename(
+  date = new Date(),
+  options: { scope?: ExportScope; status?: string; narrowed?: boolean } = {},
+): string {
+  const { scope, status, narrowed = false } = options
+  let label = ""
+  if (scope === "all") label = "all-"
+  else if (scope === "filtered") {
+    if (status && status !== "all" && FILENAME_PART.test(status)) label = `${status}-`
+    else if (narrowed) label = "filtered-"
+    else label = "all-"
+  }
+  return `payments-${label}${date.toISOString().slice(0, 10)}.csv`
 }
